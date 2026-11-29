@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Fix a tracker that raises ending the whole run: a failed `record` turned a passing case into an error, recorded it twice, then stopped the experiment, so no local log or results were saved. A tracker that raises is now named in the run's warnings and gets no more callbacks for that experiment; the cases and the other trackers carry on.
-
 - Breaking: `results.display` now defaults to `both`: every run prints the terminal summary, builds the HTML report from its JSON and opens it in the browser. Use `--display tui` or `--no-open` to turn that off.
 
 - Group the `run` and `compare` flags in `--help` under General, TUI and Browser Report.
@@ -39,6 +37,8 @@
 - Report calls per provider, vendor and model: requests, errors, requests per second, average and 95th percentile latency, in the terminal and as `call_stats` in the JSON. Add `latency` and `p95` as columns `weighted_score` can weight.
 
 - Draw failed cases in red on the progress bars of `run` and `compare`, so a failing model or account shows while the run is still going.
+
+- Keep scoring and saving results after optional tracker callbacks fail. Report those failures in the warnings log and finish trackers that started. Local log failures still fail the run.
 
 ## 0.4.0 (2026-10-30)
 

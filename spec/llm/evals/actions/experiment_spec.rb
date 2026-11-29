@@ -125,7 +125,7 @@ RSpec.describe LLM::Evals::Actions::Experiment do
 
         define_method(broken) do |*args|
           super(*args)
-          raise IOError, "503 Service Unavailable"
+          raise IOError, "503 Service Unavailable" if broken != :record || events.one? { it.first == :record }
         end
       end
     end
@@ -152,15 +152,8 @@ RSpec.describe LLM::Evals::Actions::Experiment do
 
       it "warns once, naming the experiment, the tracker, the callback and the error" do
         expect { experiment.run }.to output(
-          "[#{experiment.name}] the flaky tracker failed in #{phase} and gets nothing more from this experiment: " \
-          "IOError: 503 Service Unavailable\n"
+          /\A\[#{Regexp.escape(experiment.name)}\] the flaky tracker failed in #{phase}.*IOError\n\z/
         ).to_stderr
-      end
-
-      it "tells the failed tracker nothing more" do
-        run_quietly
-        expect(failing.events.map(&:first).count(phase)).to eq(1)
-        expect(failing.events.map(&:first).last).to eq(phase)
       end
     end
 
@@ -168,6 +161,11 @@ RSpec.describe LLM::Evals::Actions::Experiment do
       let(:phase) { :record }
 
       it_behaves_like "a tracker that only watches"
+
+      it "sends the remaining cases and the summary to the tracker" do
+        run_quietly
+        expect(failing.events.map(&:first)).to eq([:start, *Array.new(cases.size, :record), :finish])
+      end
 
       it "still writes the local log, with each case once" do
         dir = Dir.mktmpdir
@@ -187,6 +185,11 @@ RSpec.describe LLM::Evals::Actions::Experiment do
       let(:phase) { :start }
 
       it_behaves_like "a tracker that only watches"
+
+      it "skips record and finish for a tracker that could not start" do
+        run_quietly
+        expect(failing.events.map(&:first)).to eq([:start])
+      end
     end
 
     context "when it fails to finish" do
@@ -194,9 +197,29 @@ RSpec.describe LLM::Evals::Actions::Experiment do
 
       it_behaves_like "a tracker that only watches"
 
+      it "ignores the return value from reporting a failed finish" do
+        messages = []
+        result = experiment.run(report_warning: ->(message) { messages << message })
+        expect(messages.size).to eq(1)
+        expect(result.permalink).to eq("https://watcher/exp")
+      end
+
       it "keeps the other tracker's link" do
         expect(run_quietly.permalink).to eq("https://watcher/exp")
       end
     end
+  end
+
+  it "propagates a local record error without rewriting or recording the case again" do
+    local = LLM::Evals::Trackers::Local.new
+    allow(local).to receive(:record).and_raise(IOError, "local record failed")
+    run = described_class.new(model:, cases: cases.take(1), adapter:, scorer:, trackers: [local])
+
+    previous_report_on_exception = Thread.report_on_exception
+    Thread.report_on_exception = false
+    expect { run.run }.to raise_error(IOError, "local record failed")
+    expect(local).to have_received(:record).once
+  ensure
+    Thread.report_on_exception = previous_report_on_exception
   end
 end

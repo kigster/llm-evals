@@ -61,7 +61,7 @@ RSpec.describe LLM::Evals::CLI::ExperimentPool do
 
     before do
       allow(bars).to receive(:pausing).and_yield
-      allow(run).to receive(:run) do |on_case:, stop:|
+      allow(run).to receive(:run) do |on_case:, stop:, **|
         on_case.call(result)
         stops << stop.call
         summary

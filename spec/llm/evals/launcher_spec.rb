@@ -499,6 +499,57 @@ module LLM
         end
       end
 
+      context "with a failing remote tracker" do
+        let(:argv) { %w[run -m fake/one -d colors --tracker failing-tracker --display tui --no-autosave --no-open] }
+        let(:log) { Dir.mktmpdir }
+        let(:tracker) do
+          Class.new(Trackers::Base) do
+            def finish(*)
+              raise IOError, "https://tracker.test/?api_key=fake-review-key\nforged log entry\e[2J"
+            end
+          end
+        end
+
+        before do
+          stub_const("FailingTracker", tracker)
+          registry = Trackers::Registry.default
+          registry.register(tracker)
+          allow(configuration).to receive(:trackers).and_return(registry)
+          allow(Dry::CLI::UI::Invocation).to receive(:root).and_return(log)
+        end
+
+        after { FileUtils.remove_entry(log) }
+
+        it "exits successfully and saves only the tracker failure context in the warnings log" do
+          run_cli
+
+          expect(kernel).to have_received(:exit).with(0), stderr.string
+          warnings = File.read(Dir[File.join(log, "log", "run.warnings.*.log")].fetch(0))
+          expect(warnings).to match(/\A\[.*\] the failing-tracker tracker failed in finish: IOError\n\z/)
+          expect(Dir[File.join(log, "log", "llm-evals", "*.json")].size).to eq(1)
+        end
+      end
+
+      context "when the local log cannot be written and autosave is off" do
+        let(:argv) { %w[run -m fake/one -d colors --local --display tui --no-autosave --no-open -j 2] }
+        let(:log) { Dir.mktmpdir }
+
+        before do
+          allow(Dry::CLI::UI::Invocation).to receive(:root).and_return(log)
+          FileUtils.mkdir_p(File.join(log, "log"))
+          File.write(File.join(log, "log", "llm-evals"), "")
+        end
+
+        after { FileUtils.remove_entry(log) }
+
+        it "exits unsuccessfully and reports the write failure" do
+          run_cli
+
+          expect(kernel).to have_received(:exit).with(1)
+          expect(stderr.string).to match(/error:.*llm-evals/)
+        end
+      end
+
       context "with run showing a wrong field" do
         let(:argv) { %w[run -m fake/one -d colors -c clear/001 --local] }
 

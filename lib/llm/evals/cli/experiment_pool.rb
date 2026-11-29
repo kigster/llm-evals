@@ -83,6 +83,7 @@ module LLM
                 next if halts.stop?
 
                 summaries[index] = run.run(stop: -> { halts.stop? },
+                  report_warning: @warnings.method(:record),
                   on_case: lambda { |result|
                     bar.advance(as: result.errored? ? :failed : :ok)
                     halts.record(result, widget)
