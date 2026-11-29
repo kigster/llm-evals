@@ -140,7 +140,8 @@ module LLM
         # @return [String] e.g. "anthropic/claude-haiku-5.5 effort=low t=0.0 [clear]"
         def name = "#{model} [#{dataset}]"
 
-        # Runs every case, then asks the trackers for a page to link the summary to.
+        # Runs every case, then gives the trackers the summary and links it to
+        # the first page one of them answers with.
         #
         # @param on_case [#call, nil] called with each finished case's {Results::RunResult}
         # @param stop [#call, nil] asked before each case; truthy leaves the rest unrun
@@ -155,8 +156,7 @@ module LLM
           # An approximation: it assumes waits fell evenly across the workers. Workers
           # that wait while others run did not hold up the run for that long.
           summary = summarize(errors, nil, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started - (@waited / workers))
-          urls = callbacks.filter_map { it.finish(summary)&.fetch(:url, nil) }
-          summary.with(permalink: urls.first)
+          summary.with(permalink: finish(callbacks, summary))
         end
 
         # Runs one case: the adapter, then the scorer. A reply the model failed
@@ -198,6 +198,26 @@ module LLM
             @results[result.case.key] = result
             callbacks.each { it.record(result) }
           end
+        end
+
+        # Gives every tracker the summary before failing, so a local log that
+        # cannot be written does not keep a remote tracker from flushing.
+        #
+        # @param callbacks [Array<Trackers::Guard>] the current run's tracker callbacks
+        # @param summary [Summary]
+        # @return [String, nil] the first page a tracker answered with
+        # @raise [StandardError] the local log's failure, once all have finished
+        def finish(callbacks, summary)
+          failure = nil
+          urls = callbacks.map do |callback|
+            callback.finish(summary)
+          rescue StandardError => e
+            failure ||= e
+            nil
+          end
+          raise failure if failure
+
+          urls.compact.first
         end
 
         # A fixed pool of threads over a queue: `parallelism` cases in flight.

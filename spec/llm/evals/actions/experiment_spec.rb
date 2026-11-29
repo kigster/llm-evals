@@ -152,7 +152,7 @@ RSpec.describe LLM::Evals::Actions::Experiment do
 
       it "warns once, naming the experiment, the tracker, the callback and the error" do
         expect { experiment.run }.to output(
-          /\A\[#{Regexp.escape(experiment.name)}\] the flaky tracker failed in #{phase}.*IOError\n\z/
+          /\A\[#{Regexp.escape(experiment.name)}\] the flaky tracker failed in #{phase}: IOError at #{Regexp.escape(__FILE__)}:\d+\n\z/
         ).to_stderr
       end
     end
@@ -208,6 +208,67 @@ RSpec.describe LLM::Evals::Actions::Experiment do
         expect(run_quietly.permalink).to eq("https://watcher/exp")
       end
     end
+  end
+
+  context "when the local log cannot be written" do
+    subject(:experiment) do
+      described_class.new(model:, cases:, adapter:, scorer:, parallelism: 2, trackers: [local, *others])
+    end
+
+    let(:local) { LLM::Evals::Trackers::Local.new }
+    let(:others) { [RecordingTracker.new] }
+
+    before { allow(local).to receive(:finish).and_raise(Errno::ENOSPC) }
+
+    it "still sends the summary to the tracker after it, then fails the run" do
+      expect { experiment.run }.to raise_error(Errno::ENOSPC)
+      expect(others.first.events.map(&:first)).to eq([:start, *Array.new(cases.size, :record), :finish])
+    end
+
+    context "with a case that neither tracker can encode" do
+      let(:exporter) { OpenTelemetry::SDK::Trace::Export::InMemorySpanExporter.new }
+      let(:others) { [LLM::Evals::Trackers::Logfire.new(exporter:, env: { "LOGFIRE_TOKEN" => "token" }, suite: "toy")] }
+      let(:dir) { Dir.mktmpdir }
+      let(:local) { LLM::Evals::Trackers::Local.new(dir:) }
+
+      before do
+        require "opentelemetry/sdk"
+        allow(local).to receive(:finish).and_call_original
+        allow(scorer).to receive(:call).and_wrap_original do |call, kase, *args, **options|
+          score = call.call(kase, *args, **options)
+          kase.id == "clear/002" ? score.with(diagnostics: { "ratio" => Float::NAN }) : score
+        end
+      end
+
+      after { FileUtils.remove_entry(dir) }
+
+      it "exports the other cases and the experiment span before the run fails" do
+        messages = []
+        expect { experiment.run(report_warning: ->(line) { messages << line }) }.to raise_error(JSON::GeneratorError)
+        expect(exporter.finished_spans.map(&:name)).to contain_exactly("case colors/clear/001", "case colors/vague/001", "case colors/vague/002", "experiment #{experiment.name}")
+        expect(messages).to contain_exactly(/the logfire tracker failed in record: JSON::GeneratorError/)
+      end
+    end
+  end
+
+  it "reports a tracker whose finish returns something other than a hash" do
+    odd = RecordingTracker.new
+    allow(odd).to receive(:finish).and_return("done")
+    run = described_class.new(model:, cases:, adapter:, scorer:, trackers: [odd, RecordingTracker.new(url: "https://watcher/exp")])
+    messages = []
+    summary = run.run(report_warning: ->(line) { messages << line })
+    expect(summary.permalink).to eq("https://watcher/exp")
+    expect(messages).to contain_exactly(/failed in finish/)
+  end
+
+  it "reports a tracker error that has no backtrace" do
+    bare = RecordingTracker.new
+    error = IOError.new("secret")
+    allow(error).to receive(:backtrace_locations).and_return(nil)
+    allow(bare).to receive(:finish).and_raise(error)
+    messages = []
+    described_class.new(model:, cases:, adapter:, scorer:, trackers: [bare]).run(report_warning: ->(line) { messages << line })
+    expect(messages).to contain_exactly(end_with("failed in finish: IOError"))
   end
 
   it "propagates a local record error without rewriting or recording the case again" do

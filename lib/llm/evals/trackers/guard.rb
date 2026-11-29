@@ -33,15 +33,16 @@ module LLM
 
         # Gives a tracker that started a chance to flush and close.
         # @param summary [Actions::Experiment::Summary]
-        # @return [Hash, nil] the tracker's result when successful
+        # @return [String, nil] the experiment's page, when the tracker has one
         def finish(summary)
-          protect(:finish) { @tracker.finish(@experiment, summary) } if @started
+          protect(:finish) { @tracker.finish(@experiment, summary)&.fetch(:url, nil) } if @started
         end
 
         private
 
-        # The local log is required. For other trackers, report the exception
-        # type only, since exception messages can contain request credentials.
+        # The local log is required. For other trackers, report the exception's
+        # type and where it was raised, but not its message, which can contain
+        # request credentials.
         # @param callback [Symbol]
         # @return [Object, nil] the callback's result, or nil on failure
         def protect(callback)
@@ -49,7 +50,9 @@ module LLM
         rescue StandardError => e
           raise if @tracker.is_a?(Local)
 
-          @report_warning.call("[#{@experiment.name}] the #{@tracker.name} tracker failed in #{callback}: #{e.class}")
+          location = e.backtrace_locations&.first
+          where = " at #{location.path}:#{location.lineno}" if location
+          @report_warning.call("[#{@experiment.name}] the #{@tracker.name} tracker failed in #{callback}: #{e.class}#{where}")
           nil
         end
       end

@@ -525,7 +525,7 @@ module LLM
 
           expect(kernel).to have_received(:exit).with(0), stderr.string
           warnings = File.read(Dir[File.join(log, "log", "run.warnings.*.log")].fetch(0))
-          expect(warnings).to match(/\A\[.*\] the failing-tracker tracker failed in finish: IOError\n\z/)
+          expect(warnings).to match(/\A\[.*\] the failing-tracker tracker failed in finish: IOError at #{Regexp.escape(__FILE__)}:\d+\n\z/)
           expect(Dir[File.join(log, "log", "llm-evals", "*.json")].size).to eq(1)
         end
       end
