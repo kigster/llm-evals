@@ -368,7 +368,9 @@ LLM::Evals.configure do |c|
 end
 ```
 
-`c.adapter` takes the adapter's class or an instance. With the class, each experiment builds its own adapter with `MyAdapter.new`, so what `prepare` keeps (here `@schema`) belongs to that experiment alone. That matters because experiments run side by side (`-j`): one instance shared by an `animals` experiment and a `colors` experiment would answer `animals` cases with whichever schema was prepared last. Register an instance only when the adapter keeps no per-dataset state, or needs arguments to build; every experiment then shares it. A config-only suite names a class, so it always gets one adapter per experiment.
+Register a class with `c.adapter MyAdapter` to give each experiment its own instance. Use a factory block when the constructor takes arguments, for example `c.adapter { MyAdapter.new(client: MyGem.client) }`. Case threads within one experiment share its adapter, including any state `prepare` loads.
+
+An adapter instance registered with `c.adapter MyAdapter.new` is shared by all experiments. If its `prepare` hook is overridden, a run with different datasets requires `-j 1` or a class or factory registration. The scorer is shared by all experiments and must support concurrent calls.
 
 A complete, runnable suite lives in [`spec/fixtures/toy_suite/evals/`](spec/fixtures/toy_suite/evals/): two datasets, two variants, the gem's own `Testing::EchoAdapter` and a fake provider. It runs without a network.
 
@@ -383,7 +385,7 @@ adapter: MyGem::Evals::Adapter     # constant names, instantiated with no argume
 scorer: MyGem::Evals::Scorer
 ```
 
-The executable searches upward from the working directory for `evals/.llm-evals.config.yml`, sets `evals/` as the suite root, loads the files listed under `require:`, and instantiates the two constants. `evals/` holds only the config file and `datasets/`:
+The executable searches upward from the working directory for `evals/.llm-evals.config.yml`, sets `evals/` as the suite root, loads the files listed under `require:`, and resolves the named constants. Each experiment builds its own adapter with no constructor arguments. The suite builds one scorer and shares it across experiments. `evals/` holds only the config file and `datasets/`:
 
 ```text
 lib/my_gem/evals/adapter.rb        # the Ruby, in the gem

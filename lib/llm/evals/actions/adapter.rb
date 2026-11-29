@@ -13,8 +13,8 @@ module LLM
         # Called once per experiment before its cases run; load what the
         # dataset shares (a schema, a flow definition) here, outside the
         # threads. Experiments on other datasets may run at the same time, so
-        # an adapter that keeps what it loads is registered by its class, to
-        # get one instance per experiment (see {Runtime::Configuration#adapter}).
+        # register an adapter class or factory when the hook keeps state. Each
+        # experiment then gets its own adapter (see {Runtime::Configuration#adapter}).
         #
         # @param _dataset [String] the dataset's name
         # @return [void]

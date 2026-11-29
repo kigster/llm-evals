@@ -51,7 +51,7 @@ RSpec.describe LLM::Evals::CLI::RunPlanner do
             prepared << dataset
           end
           define_method(:call) do |kase, model:|
-            release << release.pop
+            release.pop
             super(kase, model:).with(metadata: { schema: @schema, context: context(kase)[:schema] })
           end
           define_method(:context) { |_kase| { schema: @schema } }
@@ -59,10 +59,16 @@ RSpec.describe LLM::Evals::CLI::RunPlanner do
       end
 
       def run_together(runs)
-        Thread.new { runs.size.times { prepared.pop } && (release << :go) }
-        Timeout.timeout(5) { runs.map { |run| Thread.new { run.run } }.map(&:value) }
+        gate = Thread.new do
+          runs.size.times { prepared.pop }
+          release.close
+        end
+        threads = runs.map { |run| Thread.new { run.run } }
+        Timeout.timeout(5) { threads.map(&:value) }
       ensure
-        release << :go
+        gate&.kill&.join
+        release.close
+        threads&.each { it.kill.join if it.alive? }
       end
 
       def schemas_seen(summaries)
@@ -101,6 +107,47 @@ RSpec.describe LLM::Evals::CLI::RunPlanner do
         it_behaves_like "an adapter per experiment"
       end
 
+      context "when the helper registers a factory with constructor arguments" do
+        let(:configuration) do
+          klass = Class.new(adapter_class) do
+            def initialize(client:)
+              super()
+              @client = client
+            end
+          end
+          configuration_for(File.join(TOY_SUITE, "evals")).tap do |c|
+            c.adapter { klass.new(client: Object.new) }
+            c.provider LLM::Evals::Testing::FakeProvider.new
+          end
+        end
+
+        it_behaves_like "an adapter per experiment"
+      end
+
+      context "when the helper registers a shared instance" do
+        let(:options) { { concurrency: "2" } }
+        let(:configuration) do
+          configuration_for(File.join(TOY_SUITE, "evals")).tap do |c|
+            c.adapter adapter_class.new
+            c.provider LLM::Evals::Testing::FakeProvider.new
+          end
+        end
+
+        it "refuses to run different datasets at once with the shared adapter" do
+          expect { planner.experiments(%w[animals colors], [contender]) }
+            .to raise_error(LLM::Evals::Error, /shared adapter.*prepare.*c\.adapter.*-j 1/)
+        end
+
+        it "accepts the shared adapter when all experiments use one dataset" do
+          expect(planner.experiments(%w[colors], [contender, contender]).map(&:adapter)).to all(be(configuration.adapter))
+        end
+
+        it "accepts the shared adapter across different datasets with -j 1" do
+          serial = described_class.new(configuration:, config:, options: { concurrency: "1" }, trackers:)
+          expect(serial.experiments(%w[animals colors], [contender]).map(&:adapter)).to all(be(configuration.adapter))
+        end
+      end
+
       context "when the config file names it" do
         let(:root) { copy_toy_suite }
         let(:configuration) do
@@ -123,6 +170,10 @@ RSpec.describe LLM::Evals::CLI::RunPlanner do
     end
 
     context "with an adapter instance" do
+      let(:configuration) do
+        configuration_for(File.join(TOY_SUITE, "evals")).tap { it.provider LLM::Evals::Testing::FakeProvider.new }
+      end
+
       it "shares it, as registered" do
         runs = planner.experiments(%w[animals colors], [contender])
         expect(runs.map(&:adapter)).to all(be(configuration.adapter))
