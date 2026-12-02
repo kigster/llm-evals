@@ -34,6 +34,16 @@ RSpec.describe LLM::Evals::CLI::ExperimentPool do
     expect(warnings.count).to eq(1)
   end
 
+  it "gives the run its own warnings to report tracker failures to" do
+    allow(run).to receive(:run) do |report_warning:, **|
+      report_warning.call("tracker failed")
+      summary
+    end
+    allow(warnings).to receive(:capture).and_yield
+    expect { pool.call([run], concurrency: 2) }.not_to output.to_stderr
+    expect(warnings.count).to eq(2)
+  end
+
   it "counts a failed case on its bar" do
     pool.call([run], concurrency: 2)
     expect(handle.advances).to eq([:failed])
@@ -61,7 +71,7 @@ RSpec.describe LLM::Evals::CLI::ExperimentPool do
 
     before do
       allow(bars).to receive(:pausing).and_yield
-      allow(run).to receive(:run) do |on_case:, stop:|
+      allow(run).to receive(:run) do |on_case:, stop:, **|
         on_case.call(result)
         stops << stop.call
         summary

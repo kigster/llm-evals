@@ -5,9 +5,8 @@ module LLM
     module Actions
       # One model at one setting over every case of one dataset, run on a
       # thread pool the gem owns, plus the per-case detail the terminal report
-      # needs. Trackers only watch: {Trackers::Local} always, and at most one
-      # remote tracker, each told when the experiment starts, when a case
-      # finishes, and what the summary was.
+      # needs. {Trackers::Local} writes the durable record. Optional trackers
+      # receive the experiment and its results through {Trackers::Guard}.
       class Experiment
         # What one finished experiment reports back. `means` holds one entry
         # per metric plus "score", the mean of each case's overall value;
@@ -141,21 +140,23 @@ module LLM
         # @return [String] e.g. "anthropic/claude-haiku-5.5 effort=low t=0.0 [clear]"
         def name = "#{model} [#{dataset}]"
 
-        # Runs every case, then asks the trackers for a page to link the summary to.
+        # Runs every case, then gives the trackers the summary and links it to
+        # the first page one of them answers with.
         #
         # @param on_case [#call, nil] called with each finished case's {Results::RunResult}
         # @param stop [#call, nil] asked before each case; truthy leaves the rest unrun
+        # @param report_warning [#call] where tracker warnings go; stderr when run directly
         # @return [Summary]
-        def run(on_case: nil, stop: nil)
+        def run(on_case: nil, stop: nil, report_warning: $stderr.method(:puts))
           started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           adapter.prepare(dataset)
-          trackers.each { it.start(self) }
-          errors = run_locally(on_case, stop)
+          callbacks = trackers.map { Trackers::Guard.new(it, experiment: self, report_warning:) }
+          callbacks.each(&:start)
+          errors = run_locally(on_case, stop, callbacks)
           # An approximation: it assumes waits fell evenly across the workers. Workers
           # that wait while others run did not hold up the run for that long.
           summary = summarize(errors, nil, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started - (@waited / workers))
-          urls = trackers.map { it.finish(self, summary)&.fetch(:url, nil) }
-          summary.with(permalink: urls.compact.first)
+          summary.with(permalink: finish(callbacks, summary))
         end
 
         # Runs one case: the adapter, then the scorer. A reply the model failed
@@ -190,21 +191,42 @@ module LLM
         # tracker sees results one at a time and in the order they are kept.
         #
         # @param result [Results::RunResult] the finished case
-        # @return [Results::RunResult] the same result
-        def remember(result)
+        # @param callbacks [Array<Trackers::Guard>] the current run's tracker callbacks
+        # @return [void]
+        def remember(result, callbacks)
           @lock.synchronize do
             @results[result.case.key] = result
-            trackers.each { it.record(result) }
+            callbacks.each { it.record(result) }
           end
-          result
+        end
+
+        # Gives every tracker the summary before failing, so a local log that
+        # cannot be written does not keep a remote tracker from flushing.
+        #
+        # @param callbacks [Array<Trackers::Guard>] the current run's tracker callbacks
+        # @param summary [Summary]
+        # @return [String, nil] the first page a tracker answered with
+        # @raise [StandardError] the local log's failure, once all have finished
+        def finish(callbacks, summary)
+          failure = nil
+          urls = callbacks.map do |callback|
+            callback.finish(summary)
+          rescue StandardError => e
+            failure ||= e
+            nil
+          end
+          raise failure if failure
+
+          urls.compact.first
         end
 
         # A fixed pool of threads over a queue: `parallelism` cases in flight.
         #
         # @param on_case [#call, nil] called with each finished case's {Results::RunResult}
         # @param stop [#call, nil] asked before each case; truthy leaves the rest unrun
+        # @param callbacks [Array<Trackers::Guard>] the current run's tracker callbacks
         # @return [Array<String>] one "case: message" per case that raised
-        def run_locally(on_case, stop)
+        def run_locally(on_case, stop, callbacks)
           queue = Queue.new
           cases.each { queue << it }
           queue.close
@@ -212,17 +234,25 @@ module LLM
           Array.new(workers) do
             Thread.new do
               while !stop&.call && (kase = queue.pop)
-                result = begin
-                  remember evaluate(kase)
-                rescue StandardError => e
-                  errors << "#{kase.key}: #{e.class}: #{e.message}"
-                  remember Results::RunResult.new(experiment: self, case: kase, error: "#{e.class}: #{e.message}")
-                end
+                result = evaluate_case(kase, errors)
+                remember(result, callbacks)
                 on_case&.call(result)
               end
             end
           end.each(&:join)
           Array.new(errors.size) { errors.pop }
+        end
+
+        # Counts failures from evaluating the case before notifying trackers.
+        # @param kase [Datasets::Case]
+        # @param errors [Queue<String>]
+        # @return [Results::RunResult]
+        def evaluate_case(kase, errors)
+          evaluate(kase)
+        rescue StandardError => e
+          message = "#{e.class}: #{e.message}"
+          errors << "#{kase.key}: #{message}"
+          Results::RunResult.new(experiment: self, case: kase, error: message)
         end
 
         # Freezes what has been remembered so far into a {Summary}, in case order.

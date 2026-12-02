@@ -42,6 +42,8 @@
 
 - Draw failed cases in red on the progress bars of `run` and `compare`, so a failing model or account shows while the run is still going.
 
+- Keep scoring and saving results after optional tracker callbacks fail. Report those failures in the warnings log and finish trackers that started. Local log failures still fail the run.
+
 ## 0.4.0 (2026-10-30)
 
 Renamed from `agent-evals`: gem `llm-evals`, namespace `LLM::Evals`, executable `evals` (with `llm-evals` as an identical spare, for a system where `evals` is taken; shell completion targets `evals`), lineup file `.llm-evals.config.yml`. The old names are gone. The version continues from `agent-evals` 0.3.1.

@@ -634,6 +634,8 @@ LLM::Evals.configure { |c| c.tracker Weave }
 
 `context` holds `suite:`, `project:`, `project_id:` and `options:` (the tracker's own section of the config file, e.g. `weave: { entity: "team" }`). Return `false` from `enabled?` to turn every callback into a no-op. To target another OTLP backend, subclass `Trackers::Logfire` with different credentials.
 
+An optional tracker that fails to start is skipped for that experiment. A failed case upload is reported and the tracker still receives later cases and the final summary so it can flush. Warnings record the experiment, tracker, callback, exception class and where it was raised, but not its message. Results are scored and saved even if the optional tracker fails. If the local JSON log cannot be written, the command fails once the other tracker has finished.
+
 ## Environment
 
 | Variable                      | Used for                                                  |
