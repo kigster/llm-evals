@@ -13,7 +13,7 @@ require "toy_suite/evals"
 LLM::Evals.configure do |c|
   c.suite "toy", root: __dir__, env_files: [".env"], description: "The toy suite that ships with llm-evals."
   c.cases "datasets/*/cases/**/input.txt"
-  c.adapter ToySuite::Evals::Adapter.new
+  c.adapter ToySuite::Evals::Adapter
   c.scorer ToySuite::Evals::Scorer.new
   c.provider LLM::Evals::Testing::FakeProvider.new # also registered by the require above; the later one replaces it
   c.before_run { ENV["TOY_SUITE_HOOK_RAN"] = "1" }

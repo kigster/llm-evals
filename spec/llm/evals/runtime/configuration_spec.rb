@@ -36,6 +36,49 @@ RSpec.describe LLM::Evals::Runtime::Configuration do
       expect(configuration.scorer).to be_a(ToySuite::Evals::Scorer)
     end
 
+    it "makes a new adapter of the file's class for each experiment" do
+      write("require: toy_suite/evals\nadapter: ToySuite::Evals::Adapter\nscorer: ToySuite::Evals::Scorer\n")
+      configuration.require_suite!
+      adapters = Array.new(2) { configuration.adapter_for_experiment }
+      expect(adapters).to all(be_a(ToySuite::Evals::Adapter))
+      expect(adapters.first).not_to be(adapters.last)
+    end
+
+    it "resolves the adapter class without building an unused instance" do
+      klass = Class.new(LLM::Evals::Testing::EchoAdapter)
+      stub_const("SuiteAdapter", klass)
+      allow(klass).to receive(:new).and_call_original
+      write("adapter: SuiteAdapter\nscorer: ToySuite::Evals::Scorer\n")
+
+      configuration.require_suite!
+      expect(configuration).to be_complete
+      expect(klass).not_to have_received(:new)
+
+      2.times { configuration.adapter_for_experiment }
+      expect(klass).to have_received(:new).twice
+    end
+
+    it "reports the config key when the adapter class requires arguments" do
+      klass = Class.new(LLM::Evals::Testing::EchoAdapter) do
+        def initialize(_optional = nil, client:)
+          super()
+          @client = client
+        end
+      end
+      stub_const("SuiteAdapter", klass)
+      write("adapter: SuiteAdapter\nscorer: ToySuite::Evals::Scorer\n")
+
+      expect { configuration.require_suite! }
+        .to raise_error(LLM::Evals::Error, /adapter: SuiteAdapter.*no arguments/)
+    end
+
+    it "requires the adapter constant to be a class" do
+      stub_const("SuiteAdapter", Module.new)
+      write("adapter: SuiteAdapter\nscorer: ToySuite::Evals::Scorer\n")
+
+      expect { configuration.require_suite! }.to raise_error(LLM::Evals::Error, /adapter: SuiteAdapter.*class/)
+    end
+
     it "lets the helper win and fills only what it left unset" do
       adapter = LLM::Evals::Testing::EchoAdapter.new
       configuration.adapter adapter
@@ -109,6 +152,81 @@ RSpec.describe LLM::Evals::Runtime::Configuration do
       configuration.adapter = nil
       configuration.scorer = nil
       expect(configuration).not_to be_complete
+    end
+
+    it "gives every experiment the registered instance" do
+      expect(configuration.adapter_for_experiment).to be(adapter)
+    end
+  end
+
+  context "with a factory block" do
+    it "builds the verification adapter separately from each experiment adapter" do
+      built = []
+      configuration.adapter { LLM::Evals::Testing::EchoAdapter.new.tap { built << it } }
+
+      expect(built).to be_empty
+      reader = configuration.adapter
+      expect(configuration.adapter).to be(reader)
+      expect(configuration.adapter_for_experiment).not_to be(reader)
+      expect(built.size).to eq(2)
+    end
+
+    it "rejects an ambiguous registration" do
+      expect { configuration.adapter(LLM::Evals::Testing::EchoAdapter) { LLM::Evals::Testing::EchoAdapter.new } }
+        .to raise_error(ArgumentError, "give an adapter or a factory block")
+    end
+  end
+
+  context "with an adapter class" do
+    before { configuration.adapter LLM::Evals::Testing::EchoAdapter }
+
+    it "registers a helper class and checks completeness without building one" do
+      klass = Class.new(LLM::Evals::Testing::EchoAdapter)
+      allow(klass).to receive(:new).and_call_original
+      configuration.adapter klass
+      configuration.scorer ToySuite::Evals::Scorer.new
+
+      expect(configuration.require_suite!).to be(configuration)
+      expect(klass).not_to have_received(:new)
+    end
+
+    it "names the helper adapter and the factory form when arguments are required" do
+      klass = Class.new(LLM::Evals::Testing::EchoAdapter) do
+        def initialize(client:)
+          super()
+          @client = client
+        end
+      end
+      stub_const("SuiteAdapter", klass)
+
+      expect { configuration.adapter SuiteAdapter }
+        .to raise_error(LLM::Evals::Error, /SuiteAdapter.*no arguments.*c\.adapter/)
+    end
+
+    it "names the class if a forwarded constructor fails when used" do
+      klass = Class.new(LLM::Evals::Testing::EchoAdapter) do
+        def self.new(...) = raise(ArgumentError, "missing client")
+      end
+      stub_const("SuiteAdapter", klass)
+      configuration.adapter klass
+
+      expect { configuration.adapter_for_experiment }.to raise_error(LLM::Evals::Error, /SuiteAdapter.*c\.adapter.*missing client/)
+    end
+
+    it "makes a new adapter for each experiment" do
+      adapters = Array.new(2) { configuration.adapter_for_experiment }
+      expect(adapters).to all(be_a(LLM::Evals::Testing::EchoAdapter))
+      expect(adapters.first).not_to be(adapters.last)
+    end
+
+    it "reads one adapter of that class for verify and the other commands" do
+      expect(configuration.adapter).to be_a(LLM::Evals::Testing::EchoAdapter).and(be(configuration.adapter))
+    end
+
+    it "forgets the class when an instance replaces it" do
+      instance = LLM::Evals::Testing::EchoAdapter.new
+      configuration.adapter = instance
+      expect(configuration.adapter_for_experiment).to be(instance)
     end
   end
 end

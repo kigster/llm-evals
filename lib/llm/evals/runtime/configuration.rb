@@ -13,7 +13,7 @@ module LLM
         # The lineup file's name, also searched for by {Helper.locate}.
         DEFAULT_CONFIG = ".llm-evals.config.yml"
 
-        attr_writer :adapter, :scorer
+        attr_writer :scorer
         attr_reader :name,
           :root,
           :env_files,
@@ -24,11 +24,6 @@ module LLM
           :description,
           :config_path,
           :started_in
-
-        # @!attribute [w] adapter
-        #   Registers the adapter, as {#adapter} does with an argument.
-        #   @param value [Actions::Adapter, nil]
-        #   @return [Actions::Adapter, nil]
 
         # @!attribute [w] scorer
         #   Registers the scorer, as {#scorer} does with an argument.
@@ -179,12 +174,39 @@ module LLM
           @cases_glob = glob
         end
 
-        # @param object [Actions::Adapter, nil] setting; reading when nil
-        # @return [Actions::Adapter, nil] nil until one is registered
-        def adapter(object = nil)
-          @adapter = object unless object.nil?
-          @adapter
+        # Registers a shared adapter, a class, or a factory block. Each experiment
+        # builds its own adapter from a class or factory. Reading with no arguments
+        # returns a separate, memoized instance for commands such as verify.
+        #
+        # @param object [Actions::Adapter, Class<Actions::Adapter>, nil] setting; reading when nil and no block is given
+        # @yield builds a fresh adapter, with any constructor arguments it needs
+        # @return [Actions::Adapter, Class<Actions::Adapter>, Proc, nil] the registration when setting, the adapter when reading
+        def adapter(object = nil, &factory)
+          raise ArgumentError, "give an adapter or a factory block" if object && factory
+
+          if factory
+            @adapter_registration = AdapterRegistration.new(&factory)
+            factory
+          elsif object.nil?
+            @adapter_registration&.reader
+          else
+            self.adapter = object
+          end
         end
+
+        # Registers an adapter instance or class, as {#adapter} does with an argument.
+        #
+        # @param value [Actions::Adapter, Class<Actions::Adapter>, nil] nil unregisters it
+        # @return [void]
+        def adapter=(value)
+          @adapter_registration = value.nil? ? nil : AdapterRegistration.new(value)
+        end
+
+        # @return [Actions::Adapter, nil] the adapter one experiment runs its cases with
+        def adapter_for_experiment = @adapter_registration&.for_experiment
+
+        # @return [Boolean] whether all experiments share an adapter with a custom prepare hook
+        def shared_adapter_prepares? = @adapter_registration&.shared_prepare? || false
 
         # @param object [Scoring::Scorer, nil] setting; reading when nil
         # @return [Scoring::Scorer, nil] nil until one is registered
@@ -238,7 +260,7 @@ module LLM
         def runtime = Environment.new(env_files: env_files, hooks: hooks, app_name: name)
 
         # @return [Boolean] whether an adapter and a scorer are registered
-        def complete? = !adapter.nil? && !scorer.nil?
+        def complete? = !@adapter_registration.nil? && !scorer.nil?
 
         # Fails a command that needs the suite when no helper was loaded, with
         # the fix in the message, instead of a NoMethodError on nil.
@@ -270,11 +292,25 @@ module LLM
           rescue LoadError => e
             raise Error, "#{config}: require: #{feature} could not be loaded (#{e.message}); is its gem in the bundle?"
           end
-          @adapter ||= instantiate("adapter", file.adapter_name)
-          @scorer  ||= instantiate("scorer", file.scorer_name) # rubocop:disable Naming/MemoizedInstanceVariableName
+          @adapter_registration ||= adapter_from_config(file.adapter_name)
+          @scorer ||= instantiate("scorer", file.scorer_name) # rubocop:disable Naming/MemoizedInstanceVariableName
         end
 
         private
+
+        # @param name [String, nil] the adapter constant's name
+        # @return [AdapterRegistration, nil]
+        def adapter_from_config(name)
+          return if name.nil? || name.empty?
+
+          label = "#{config}: adapter: #{name}"
+          klass = Object.const_get(name)
+          raise Error, "#{label} must name a class taking no arguments" unless klass.is_a?(Class)
+
+          AdapterRegistration.new(klass, label:)
+        rescue NameError => e
+          raise Error, "#{label} could not be instantiated (#{e.class}: #{e.message}); name a constant the require: key loads"
+        end
 
         # @param key [String] the config key, for the error
         # @param name [String, nil] the constant's name

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix adapter state leaking between datasets. Register an adapter class with `c.adapter MyAdapter` or a factory with `c.adapter { MyAdapter.new(...) }` to give each experiment a fresh adapter.
+
+- Breaking: Suites that register a shared adapter instance with a custom `prepare` must use `-j 1` or switch to a class or factory when running multiple datasets. Config-only suites now instantiate the class named by `adapter:` once per experiment.
+
 - Breaking: `results.display` now defaults to `both`: every run prints the terminal summary, builds the HTML report from its JSON and opens it in the browser. Use `--display tui` or `--no-open` to turn that off.
 
 - Group the `run` and `compare` flags in `--help` under General, TUI and Browser Report.

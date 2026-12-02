@@ -39,6 +39,12 @@ module LLM
         # @param contenders [Array<Models::Contender>]
         # @return [Array<Actions::Experiment>]
         def experiments(datasets, contenders)
+          if !contenders.empty? && datasets.uniq.size > 1 && concurrency != 1 && @configuration.shared_adapter_prepares?
+            raise Error,
+              "a shared adapter overrides prepare and cannot run different datasets concurrently; " \
+              "register its class with c.adapter MyAdapter, use c.adapter { MyAdapter.new(...) }, or run with -j 1"
+          end
+
           datasets.flat_map { |dataset| contenders.map { experiment(it, dataset) } }
         end
 
@@ -75,7 +81,8 @@ module LLM
           discovery.datasets.tap { raise Error, "no datasets under #{discovery.root}" if it.empty? }
         end
 
-        # Trackers are made new for each experiment; the adapter and the scorer are shared by all.
+        # Trackers are made new for each experiment, and so is the adapter when
+        # the suite registers a class or a factory. The scorer is shared by all.
         #
         # @param contender [Models::Contender]
         # @param dataset [String]
@@ -85,7 +92,7 @@ module LLM
           Actions::Experiment.new(
             model:       @configuration.providers.model_for(contender, throttle: @config.throttle),
             cases:       discovery.cases!(dataset:, only: @options[:case]),
-            adapter:     @configuration.adapter,
+            adapter:     @configuration.adapter_for_experiment,
             scorer:      @configuration.scorer,
             parallelism:,
             trackers:    @trackers.for_experiment

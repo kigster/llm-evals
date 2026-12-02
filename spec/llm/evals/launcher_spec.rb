@@ -18,6 +18,12 @@ module LLM
         stdout.string
       end
 
+      def stub_run_adapter(error, message)
+        adapter = configuration.adapter
+        allow(configuration).to receive(:adapter_for_experiment).and_return(adapter)
+        allow(adapter).to receive(:call).and_raise(error, message)
+      end
+
       context "with no arguments" do
         let(:argv) { [] }
         let(:toy_dir) { File.join(LLM::Evals.root, "spec", "fixtures", "toy_suite") }
@@ -90,6 +96,26 @@ module LLM
           run_cli
           expect(kernel).to have_received(:exit).with(1)
           expect(stderr.string).to include("colors/clear/001: bad", "1 case(s) failed verification")
+        end
+      end
+
+      context "with a shared adapter that prepares each dataset" do
+        let(:argv) { %w[run -m fake/one --local --no-open -j 0] }
+
+        it "exits before calling the adapter and shows how to run safely" do
+          shared = Class.new(Testing::EchoAdapter) { def prepare(_dataset) = nil }.new
+          suite = configuration_for(configuration.root)
+          suite.adapter shared
+          suite.provider Testing::FakeProvider.new
+          allow(suite).to receive(:runtime).and_return(runtime)
+          allow(LLM::Evals).to receive(:configuration).and_return(suite)
+          allow(shared).to receive(:call).and_call_original
+
+          run_cli
+
+          expect(kernel).to have_received(:exit).with(1)
+          expect(stderr.string).to include("shared adapter overrides prepare", "c.adapter", "-j 1")
+          expect(shared).not_to have_received(:call)
         end
       end
 
@@ -482,7 +508,7 @@ module LLM
 
         before do
           allow(Dry::CLI::UI::Invocation).to receive(:root).and_return(log)
-          allow(configuration.adapter).to receive(:call).and_raise(RuntimeError, "out of credits")
+          stub_run_adapter(RuntimeError, "out of credits")
         end
 
         after { FileUtils.remove_entry(log) }
@@ -515,7 +541,7 @@ module LLM
 
         before do
           allow(Dry::CLI::UI::Invocation).to receive(:root).and_return(Dir.mktmpdir)
-          allow(configuration.adapter).to receive(:call).and_raise(IOError, "closed stream")
+          stub_run_adapter(IOError, "closed stream")
         end
 
         it { expect(run_cli).to include("IOError: closed stream") }
@@ -545,7 +571,7 @@ module LLM
         before do
           stub_const("LLM::Evals::Actions::ErrorStreak::LIMIT", 2)
           allow($stdin).to receive(:tty?).and_return(false)
-          allow(configuration.adapter).to receive(:call).and_raise(IOError, "closed stream")
+          stub_run_adapter(IOError, "closed stream")
         end
 
         it "says what failed, stops with nobody to ask, and fails the command" do
@@ -579,7 +605,7 @@ module LLM
         before do
           allow(Dry::CLI::UI::Invocation).to receive(:root).and_return(dir)
           File.write(lineup, "request_types: [prompt]\nerrors:\n  abort_after:\n    #{limits}\n")
-          allow(configuration.adapter).to receive(:call).and_raise(IOError, "closed stream")
+          stub_run_adapter(IOError, "closed stream")
         end
 
         after { FileUtils.remove_entry(dir) }
